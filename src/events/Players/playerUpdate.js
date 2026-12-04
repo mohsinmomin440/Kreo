@@ -46,7 +46,7 @@ module.exports = {
   run: async (client, player, data) => {
     try {
       const lastTrackMeta = player.data?.get("lastTrackMeta") || null;
-      let resolvedLength = getTrackLengthMs(player.queue.current) || getTrackLengthMs(lastTrackMeta);
+      let resolvedLength = getTrackLengthMs(player.queue.current) || (lastTrackMeta ? getTrackLengthMs(lastTrackMeta) : 0);
 
       if (!resolvedLength) {
         const encodedTrack = player.queue.current?.track || player.queue.current?.encoded || player.shoukaku?.track;

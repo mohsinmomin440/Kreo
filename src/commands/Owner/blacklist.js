@@ -1,6 +1,7 @@
 const { ApplicationCommandOptionType, ContainerBuilder, TextDisplayBuilder, MessageFlags, escapeMarkdown } = require("discord.js");
 const Blacklist = require("../../schema/blacklist");
 const { isBotOwner } = require("../../utils/commandAccess");
+const { invalidateBlacklistCache } = require("../../utils/prefixCache");
 
 const userOption = { name: "user", description: "Discord user", type: ApplicationCommandOptionType.User, required: true };
 const command = {
@@ -55,10 +56,12 @@ async function manage(client, action, userId) {
     if (action === "add") {
       if (isBotOwner(client, userId)) return "Bot owners cannot be blacklisted.";
       await Blacklist.updateOne({ userId }, { $set: { type: "user", timestamp: new Date() } }, { upsert: true, runValidators: true });
+      invalidateBlacklistCache(client, userId);
       return `Blocked user \`${userId}\` from using the bot.`;
     }
     if (action === "remove") {
       const result = await Blacklist.deleteOne({ userId });
+      invalidateBlacklistCache(client, userId);
       return result.deletedCount ? `Unblocked user \`${userId}\`.` : `User \`${userId}\` is not blacklisted.`;
     }
     const blocked = await Blacklist.findOne({ userId }).lean();

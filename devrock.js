@@ -13,6 +13,8 @@ const { validateBridgeRequest } = require("./src/utils/bridgePolicy");
 
 const ACTION_LOGGER_PATH = path.join(__dirname, "src", "utils", "actionLogger.js");
 const AUTO_RECONNECT_SCHEMA_PATH = path.join(__dirname, "src", "schema", "247.js");
+const PREFIX_SCHEMA_PATH = path.join(__dirname, "src", "schema", "prefix.js");
+const PREFIX_CACHE_PATH = path.join(__dirname, "src", "utils", "prefixCache.js");
 const LYRICS_MANAGER_PATH = path.join(__dirname, "src", "utils", "lyricsManager.js");
 const BRIDGE_ACCESS_PATH = path.join(__dirname, "src", "utils", "bridgeAccess.js");
 const DASHBOARD_PLAYBACK_PATH = path.join(__dirname, "src", "utils", "dashboardPlayback.js");
@@ -52,7 +54,10 @@ function buildAllowedOrigins() {
 const ALLOWED_ORIGINS = buildAllowedOrigins();
 
 function isOriginAllowed(origin) {
-  return !origin || ALLOWED_ORIGINS.has(origin);
+  // Allow requests with no origin header (e.g., same-origin requests) for same-site
+  // but block requests with invalid origins
+  if (!origin) return true;
+  return ALLOWED_ORIGINS.has(origin);
 }
 
 function isBridgeAuthorized(req) {
@@ -441,6 +446,18 @@ app.get("/api/guild/:id", async (req, res) => {
                     .trim();
             };
 
+            const withTimeout = (promise, ms, fallbackValue) => {
+                let timer;
+                const timeoutPromise = new Promise((resolve) => {
+                    timer = setTimeout(() => resolve(fallbackValue), ms);
+                    timer.unref?.();
+                });
+                return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+            };
+
+            const getTrackCacheKey = (track) =>
+                track?.uri || track?.identifier || track?.title || null;
+
             const repairTrackLengthMs = async (track, fallbackTrack = null) => {
                 const repairTrack = track || fallbackTrack;
                 const repairQuery = buildTrackRepairQuery(repairTrack);
@@ -448,8 +465,18 @@ app.get("/api/guild/:id", async (req, res) => {
                     return 0;
                 }
 
+                const cacheKey = getTrackCacheKey(repairTrack);
+                const repairedMap = player.data?.get("repairedTrackLengths");
+                if (cacheKey && repairedMap?.has(cacheKey)) {
+                    return repairedMap.get(cacheKey);
+                }
+
                 try {
-                    const repairResult = await c.manager.search(repairQuery, { engine: "ytsearch" });
+                    const repairResult = await withTimeout(
+                        c.manager.search(repairQuery, { engine: "ytsearch" }),
+                        1500,
+                        null
+                    );
                     if (!repairResult?.tracks?.length) {
                         return 0;
                     }
@@ -471,30 +498,46 @@ app.get("/api/guild/:id", async (req, res) => {
                         repairResult.tracks.find((candidate) => getTrackLengthMs(candidate) > 0) ||
                         null;
 
-                    return repairedTrack ? getTrackLengthMs(repairedTrack) : 0;
+                    const lengthMs = repairedTrack ? getTrackLengthMs(repairedTrack) : 0;
+                    if (cacheKey && lengthMs > 0) {
+                        if (!player.data) player.data = new Map();
+                        const map = player.data.get("repairedTrackLengths") || new Map();
+                        if (map.size >= 200) map.delete(map.keys().next().value);
+                        map.set(cacheKey, lengthMs);
+                        player.data.set("repairedTrackLengths", map);
+                    }
+                    return lengthMs;
                 } catch {
                     return 0;
                 }
             };
 
-            const resolveTrackLengthMs = async (track, fallbackTrack = null) => {
+            const resolveTrackLengthMs = async (track, fallbackTrack = null, allowSearchRepair = false) => {
                 const directLength = getTrackLengthMs(track) || getTrackLengthMs(fallbackTrack);
                 if (directLength > 0) {
                     return directLength;
                 }
 
-                const encodedTrack = getEncodedTrack(track || fallbackTrack);
-                if (!encodedTrack || !player.shoukaku?.node?.rest?.decode) {
-                    return 0;
+                const cacheKey = getTrackCacheKey(track || fallbackTrack);
+                const cachedLength = cacheKey ? player.data?.get("repairedTrackLengths")?.get(cacheKey) : 0;
+                if (cachedLength > 0) {
+                    return cachedLength;
                 }
 
-                try {
-                    const decodedTrack = await player.shoukaku.node.rest.decode(encodedTrack);
-                    const decodedLength = sanitizeTrackLengthMs(decodedTrack?.info?.length);
-                    if (decodedLength > 0) {
-                        return decodedLength;
-                    }
-                } catch {}
+                const encodedTrack = getEncodedTrack(track || fallbackTrack);
+                if (encodedTrack && player.shoukaku?.node?.rest?.decode) {
+                    try {
+                        const decodedTrack = await withTimeout(player.shoukaku.node.rest.decode(encodedTrack), 1500, null);
+                        const decodedLength = sanitizeTrackLengthMs(decodedTrack?.info?.length);
+                        if (decodedLength > 0) {
+                            return decodedLength;
+                        }
+                    } catch {}
+                }
+
+                if (!allowSearchRepair) {
+                    return 0;
+                }
 
                 return repairTrackLengthMs(track, fallbackTrack);
             };
@@ -544,13 +587,13 @@ app.get("/api/guild/:id", async (req, res) => {
                 return !!(track.title && fallbackTrack.title && track.title === fallbackTrack.title);
             };
 
-            const serializeTrack = async (track) => {
+            const serializeTrack = async (track, allowSearchRepair = false) => {
                 if (!track) {
                     return null;
                 }
 
                 const fallbackTrack = isSameTrack(track, lastTrackMeta) ? lastTrackMeta : null;
-                const resolvedLength = await resolveTrackLengthMs(track, fallbackTrack);
+                const resolvedLength = await resolveTrackLengthMs(track, fallbackTrack, allowSearchRepair);
 
                 return {
                     title: track.title || fallbackTrack?.title || null,
@@ -576,8 +619,8 @@ app.get("/api/guild/:id", async (req, res) => {
                 volume: player.volume,
                 position: player.position,
                 capturedAt: Date.now(),
-                current: await serializeTrack(player.queue.current),
-                queue: (await Promise.all(Array.from(player.queue).map((track) => serializeTrack(track)))).filter(Boolean)
+                current: await serializeTrack(player.queue.current, true),
+                queue: (await Promise.all(Array.from(player.queue).map((track) => serializeTrack(track, false)))).filter(Boolean)
             };
         }, { context: { gId: guildId } });
 
@@ -591,10 +634,9 @@ app.get("/api/guild/:id", async (req, res) => {
                 ...playerState,
                 position: sanitizePositionMs(playerState.position),
                 capturedAt: Number(playerState.capturedAt) || Date.now(),
-                current: playerState.current ? serializeTrack(playerState.current) : null,
-                queue: Array.isArray(playerState.queue)
-                    ? playerState.queue.map((track) => serializeTrack(track)).filter(Boolean)
-                    : [],
+                // playerState.current and playerState.queue are already serialized in the cluster with fallback context
+                current: playerState.current || null,
+                queue: Array.isArray(playerState.queue) ? playerState.queue.filter(Boolean) : [],
             }
         });
     } catch (e) {
@@ -839,7 +881,9 @@ app.post("/api/player", async (req, res) => {
                 await player.skip();
                 logTrack = previousTrack;
             }
-            else if (act === "setVolume") await player.setVolume(pl.volume);
+            else if (act === "setVolume") {
+                await player.setVolume(pl.volume);
+              }
             else if (act === "seek") {
                 const seekTo = Math.max(0, Number(pl?.positionMs) || 0);
                 if (typeof player.seek === "function") {
@@ -999,15 +1043,6 @@ app.post("/api/search", async (req, res) => {
 
                 const isDirectUrl = /^https?:\/\//.test(q);
                 const res = await c.manager.search(q, isDirectUrl ? {} : { engine: c.config?.node_source || c.manager.defaultSearchEngine || "ytmsearch" });
-                if (res?.tracks?.length) {
-                    await Promise.all(
-                        res.tracks.map(async (track) => {
-                            if (!getTrackLengthMs(track)) {
-                                await repairTrackLength(track);
-                            }
-                        })
-                    );
-                }
                 return res;
             } catch (e) { return null; }
         }, { context: { q: safeQuery } });
@@ -1083,11 +1118,25 @@ app.post("/api/play-batch", async (req, res) => {
             } else if (player.voiceId !== member.voice.channel.id) {
                 return "DIFFERENT_VOICE_CHANNEL";
             }
+            const trackInputs = Array.isArray(trks) ? trks : [];
             const resolved = [];
             let failedCount = 0;
-            for (const input of Array.isArray(trks) ? trks : []) {
-                try { resolved.push(await resolveDashboardTrack(c, player, input, member.user)); }
-                catch { failedCount++; }
+            const CHUNK_SIZE = 4;
+            for (let i = 0; i < trackInputs.length; i += CHUNK_SIZE) {
+                const chunk = trackInputs.slice(i, i + CHUNK_SIZE);
+                const chunkResults = await Promise.all(
+                    chunk.map(async (input) => {
+                        try {
+                            return { ok: true, track: await resolveDashboardTrack(c, player, input, member.user) };
+                        } catch {
+                            return { ok: false };
+                        }
+                    })
+                );
+                for (const item of chunkResults) {
+                    if (item.ok) resolved.push(item.track);
+                    else failedCount++;
+                }
             }
             if (!resolved.length) return { success: false, addedCount: 0, failedCount, error: "No playable audio was found in this playlist." };
             if (!player.playing && !player.paused) await refreshIdleDashboardVoice(player, member.voice.channel.id);
@@ -1184,10 +1233,14 @@ app.get("/api/guild/:id/roles", async (req, res) => {
 app.post("/api/settings/update", async (req, res) => {
     const { guildId, type } = req.body;
     try {
-        await manager.broadcastEval(async (c, { gId, t, autoReconnectSchemaPath }) => {
+        await manager.broadcastEval(async (c, { gId, t, autoReconnectSchemaPath, prefixSchemaPath, prefixCachePath }) => {
+            const cache = require(prefixCachePath);
             if (t === "prefix") {
-                // The bot fetches prefix from DB on every message, so no need to do anything special
-                // unless we want to clear a cache if it existed.
+                cache.invalidatePrefixCache(c, gId);
+            } else if (t === "ignore") {
+                cache.invalidateIgnoreCache(c, gId);
+            } else if (t === "logs") {
+                cache.invalidateLogsCache(c, gId);
             } else if (t === "247") {
                 // If 24/7 was enabled, we might want the bot to join the channel now
                 const db = require(autoReconnectSchemaPath);
@@ -1216,8 +1269,18 @@ app.post("/api/settings/update", async (req, res) => {
                         player.destroy();
                     }
                 }
+            } else if (t === "volume") {
+                cache.invalidatePrefixCache(c, gId);
+                c.manager?.invalidateGuildVolume?.(gId);
+                // Volume changes should apply to active players
+                const player = c.manager.players.get(gId);
+                if (player) {
+                    const saved = await require(prefixSchemaPath).findOne({ Guild: gId }).lean();
+                    const volume = Number(saved?.Volume);
+                    await player.setVolume(Number.isFinite(volume) && volume > 0 ? Math.min(100, Math.round(volume)) : 80);
+                }
             }
-        }, { context: { gId: guildId, t: type, autoReconnectSchemaPath: AUTO_RECONNECT_SCHEMA_PATH } });
+        }, { context: { gId: guildId, t: type, autoReconnectSchemaPath: AUTO_RECONNECT_SCHEMA_PATH, prefixSchemaPath: PREFIX_SCHEMA_PATH, prefixCachePath: PREFIX_CACHE_PATH } });
         res.json({ success: true });
     } catch (e) {
         res.json({ success: false, error: e.message });

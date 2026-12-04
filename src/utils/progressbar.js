@@ -1,28 +1,18 @@
+const emojis = require("../emojis");
+
 module.exports = {
   progressbar: function (player) {
     const size = 15;
     const line = "▬";
-    const slider = "<:dot:1201841280577970176>";
+    const slider = emojis.dot || "•";
 
-    if (!player.queue.current) return `[ ${slider}${line.repeat(size - 1)} ]`;
-    const current =
-      player.queue.current.length !== 0
-        ? player.shoukaku.position
-        : player.queue.current.length;
-    const total = player.queue.current.length;
-    const bar =
-      current > total
-        ? [line.repeat((size / 2) * 2), (current / total) * 100]
-        : [
-            line
-              .repeat(Math.round((size / 2) * (current / total)))
-              .replace(/.$/, slider) +
-              line.repeat(size - Math.round(size * (current / total)) + 1),
-            current / total,
-          ];
+    if (!player?.queue?.current) return `[ ${slider}${line.repeat(size - 1)} ]`;
 
-    if (!String(bar).includes(slider))
-      return `${slider}${line.repeat(size - 1)}`;
-    return `${bar[0]}`;
+    const total = Number(player.queue.current.length) || 0;
+    const position = Math.max(0, Number(player.shoukaku?.position ?? player.position ?? 0) || 0);
+    const ratio = total > 0 ? Math.min(1, Math.max(0, position / total)) : 0;
+    const sliderIndex = Math.min(size - 1, Math.max(0, Math.round((size - 1) * ratio)));
+
+    return line.repeat(sliderIndex) + slider + line.repeat(size - 1 - sliderIndex);
   },
 };

@@ -105,7 +105,7 @@ module.exports = {
         ],
         status: "online",
       });
-    }, 10000);
+    }, 30000);
 
     client.logger.log(
       "Auto Reconnect (clientReady): skipping player creation and leaving recovery to Lavalink ready and health checks.",

@@ -13,7 +13,17 @@ const {
 const UserPreferences = require("../../schema/userpreferences");
 const PrefixSchema = require("../../schema/prefix");
 const { convertTime } = require("../../utils/convert.js");
+const { findOneLean, getCachedGuildConfig, getCachedUserPref } = require("../../utils/prefixCache");
 const MAX_TRACK_DURATION_MS = 24 * 60 * 60 * 1000;
+
+function withTimeout(promise, ms, fallbackValue) {
+  let timer;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(fallbackValue), ms);
+    timer.unref?.();
+  });
+  return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
 
 function sanitizeTrackLengthMs(value) {
   const numericValue = Number(value);
@@ -71,7 +81,7 @@ function getCleanThumbnail(thumbnailUrl) {
   return thumbnailUrl;
 }
 
-async function getSearchOptionsForUser(userId, query) {
+async function getSearchOptionsForUser(userId, query, client) {
   const isUrl = /^https?:\/\//.test(query) ||
     query.includes("youtube.com") ||
     query.includes("youtu.be") ||
@@ -85,15 +95,17 @@ async function getSearchOptionsForUser(userId, query) {
   }
 
   try {
-    const userPref = await UserPreferences.findOne({ userId });
-    if (userPref?.musicSource) {
-      return { engine: userPref.musicSource };
+    const preferredEngine = await getCachedUserPref(client, userId, () =>
+      findOneLean(UserPreferences, { userId })
+    );
+    if (preferredEngine) {
+      return { engine: preferredEngine };
     }
   } catch (error) {
     console.error("Error fetching user preference:", error);
   }
 
-  return { engine: "ytmsearch" };
+  return { engine: client?.config?.node_source || "ytmsearch" };
 }
 
 async function resolveTrackLengthMs(player, track, requesterUser) {
@@ -105,7 +117,7 @@ async function resolveTrackLengthMs(player, track, requesterUser) {
   const encodedTrack = track?.track || track?.encoded || player?.shoukaku?.track;
   if (encodedTrack && player?.shoukaku?.node?.rest?.decode) {
     try {
-      const decodedTrack = await player.shoukaku.node.rest.decode(encodedTrack);
+      const decodedTrack = await withTimeout(player.shoukaku.node.rest.decode(encodedTrack), 1500, null);
       const decodedLength = sanitizeTrackLengthMs(decodedTrack?.info?.length);
       if (decodedLength > 0) {
         return decodedLength;
@@ -123,10 +135,14 @@ async function resolveTrackLengthMs(player, track, requesterUser) {
   }
 
   try {
-    const repairResult = await player.kazagumo.search(repairQuery, {
-      engine: "ytsearch",
-      requester: requesterUser || track?.requester,
-    });
+    const repairResult = await withTimeout(
+      player.kazagumo.search(repairQuery, {
+        engine: "ytsearch",
+        requester: requesterUser || track?.requester,
+      }),
+      1500,
+      null
+    );
     const repairedTrack =
       repairResult?.tracks?.find((candidate) => sanitizeTrackLengthMs(candidate?.length) > 0) || null;
     return repairedTrack ? sanitizeTrackLengthMs(repairedTrack.length) : 0;
@@ -299,11 +315,13 @@ module.exports = {
     }
 
     try {
-      let searchEngine = 'ytmsearch';
+      let searchEngine = client?.config?.node_source || 'ytmsearch';
       try {
-        const userPref = await UserPreferences.findOne({ userId: interaction.user.id });
-        if (userPref?.musicSource) {
-          searchEngine = userPref.musicSource;
+        const preferredEngine = await getCachedUserPref(client, interaction.user.id, () =>
+          findOneLean(UserPreferences, { userId: interaction.user.id })
+        );
+        if (preferredEngine) {
+          searchEngine = preferredEngine;
         }
       } catch (error) {
         console.error("Error fetching user preference:", error);
@@ -400,54 +418,80 @@ module.exports = {
 
 
       let player = client.manager.players.get(interaction.guild.id);
+      let slashSearchOptions;
+      let searchResult;
 
       if (!player) {
-        const prefixData = await PrefixSchema.findOne({ Guild: interaction.guild.id });
-        const defaultVolume = prefixData?.Volume || 80;
+        const [prefixData, resolvedSearchOptions] = await Promise.all([
+          getCachedGuildConfig(client, interaction.guild.id, () =>
+            findOneLean(PrefixSchema, { Guild: interaction.guild.id })
+          ),
+          getSearchOptionsForUser(interaction.user.id, query, client),
+        ]);
+        slashSearchOptions = resolvedSearchOptions;
+        const parsedVolume = Number(prefixData?.Volume);
+        const defaultVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? Math.min(100, Math.round(parsedVolume)) : 80;
+
+        // Run initial search concurrently with player creation / voice handshake
+        const parallelSearchPromise = client.manager.search(query, {
+          requester: interaction.user,
+          engine: slashSearchOptions.engine
+        }).catch((err) => ({ __searchError: err }));
 
         try {
-          player = await client.manager.createPlayer({
-            guildId: interaction.guild.id,
-            voiceId: channel.id,
-            textId: interaction.channel.id,
-            volume: defaultVolume,
-            deaf: true,
-          });
+          const [createdPlayer, parallelRes] = await Promise.all([
+            client.manager.createPlayer({
+              guildId: interaction.guild.id,
+              voiceId: channel.id,
+              textId: interaction.channel.id,
+              volume: defaultVolume,
+              deaf: true,
+            }),
+            parallelSearchPromise,
+          ]);
+          player = createdPlayer;
+          if (parallelRes?.__searchError) {
+            throw parallelRes.__searchError;
+          }
+          searchResult = parallelRes;
 
           try {
             client.voiceHealthMonitor?.startMonitoring(player);
           } catch {}
-        } catch (createError) {
-          console.error("Player creation error:", createError);
+        } catch (createOrSearchError) {
+          if (!player) {
+            const createError = createOrSearchError;
+            console.error("Player creation error:", createError);
 
-          if (createError.status === 404 && createError.message && createError.message.includes('Session not found')) {
-            console.log(`Stale session detected for guild ${interaction.guild.id}, cleaning up and retrying...`);
+            if (createError.status === 404 && createError.message && createError.message.includes('Session not found')) {
+              console.log(`Stale session detected for guild ${interaction.guild.id}, cleaning up and retrying...`);
 
-            if (client.manager.players.has(interaction.guild.id)) {
-              client.manager.players.delete(interaction.guild.id);
-            }
+              if (client.manager.players.has(interaction.guild.id)) {
+                client.manager.players.delete(interaction.guild.id);
+              }
 
-            try {
-              await new Promise(resolve => setTimeout(resolve, 500));
-
-              player = await client.manager.createPlayer({
-                guildId: interaction.guild.id,
-                voiceId: channel.id,
-                textId: interaction.channel.id,
-
-                deaf: true,
-              });
-
-              console.log(`Successfully recreated player for guild ${interaction.guild.id}`);
               try {
-                client.voiceHealthMonitor?.startMonitoring(player);
-              } catch {}
-            } catch (retryError) {
-              console.error("Player creation retry error:", retryError);
-              throw new Error(`Voice connection failed after retry: ${retryError.message}`);
+                await new Promise(resolve => setTimeout(resolve, 500));
+
+                player = await client.manager.createPlayer({
+                  guildId: interaction.guild.id,
+                  voiceId: channel.id,
+                  textId: interaction.channel.id,
+                  volume: defaultVolume,
+                  deaf: true,
+                });
+
+                console.log(`Successfully recreated player for guild ${interaction.guild.id}`);
+                try {
+                  client.voiceHealthMonitor?.startMonitoring(player);
+                } catch {}
+              } catch (retryError) {
+                console.error("Player creation retry error:", retryError);
+                throw new Error(`Voice connection failed after retry: ${retryError.message}`);
+              }
+            } else {
+              throw new Error(`Voice connection failed: ${createError.message}`);
             }
-          } else {
-            throw new Error(`Voice connection failed: ${createError.message}`);
           }
         }
       } else {
@@ -469,30 +513,33 @@ module.exports = {
         }
       }
 
-      let searchResult;
-      const slashSearchOptions = await getSearchOptionsForUser(interaction.user.id, query);
-      try {
-        searchResult = await player.search(query, {
-          requester: interaction.user,
-          engine: slashSearchOptions.engine
-        });
-      } catch (searchError) {
-        const { handleSessionError, recreatePlayer } = require("../../utils/playerUtils");
+      if (!slashSearchOptions) {
+        slashSearchOptions = await getSearchOptionsForUser(interaction.user.id, query, client);
+      }
+      if (!searchResult) {
+        try {
+          searchResult = await player.search(query, {
+            requester: interaction.user,
+            engine: slashSearchOptions.engine
+          });
+        } catch (searchError) {
+          const { handleSessionError, recreatePlayer } = require("../../utils/playerUtils");
 
-        if (await handleSessionError(searchError, player, client)) {
-          try {
-            player = await recreatePlayer(client, interaction.guild.id, channel.id, interaction.channel.id);
-            searchResult = await player.search(query, {
-              requester: interaction.user,
-              engine: slashSearchOptions.engine
-            });
-          } catch (retryError) {
-            console.error("Search retry error:", retryError);
+          if (await handleSessionError(searchError, player, client)) {
+            try {
+              player = await recreatePlayer(client, interaction.guild.id, channel.id, interaction.channel.id);
+              searchResult = await player.search(query, {
+                requester: interaction.user,
+                engine: slashSearchOptions.engine
+              });
+            } catch (retryError) {
+              console.error("Search retry error:", retryError);
+              searchResult = { tracks: [] };
+            }
+          } else {
+            console.error("Search error:", searchError);
             searchResult = { tracks: [] };
           }
-        } else {
-          console.error("Search error:", searchError);
-          searchResult = { tracks: [] };
         }
       }
 
@@ -662,33 +709,6 @@ module.exports = {
 
   async execute(message, args, client, prefix) {
     let query = args.join(" ");
-    let searchOptions = {};
-
-    if (query) {
-      const isUrl = /^https?:\/\//.test(query) ||
-        query.includes("youtube.com") ||
-        query.includes("youtu.be") ||
-        query.includes("music.apple.com") ||
-        query.includes("spotify.com") ||
-        query.includes("deezer.com") ||
-        query.includes("jiosaavn.com");
-
-      if (isUrl) {
-        searchOptions.engine = undefined;
-      } else {
-        try {
-          const userPref = await UserPreferences.findOne({ userId: message.author.id });
-          if (userPref && userPref.musicSource) {
-            searchOptions.engine = userPref.musicSource;
-          } else {
-            searchOptions.engine = 'ytmsearch';
-          }
-        } catch (error) {
-          console.error("Error fetching user preference:", error);
-          searchOptions.engine = 'ytmsearch';
-        }
-      }
-    }
 
     if (!query) {
       const usageDisplay = new TextDisplayBuilder()
@@ -758,29 +778,47 @@ module.exports = {
 
 
       player = client.manager.players.get(message.guild.id);
+      let searchOptions;
+      let searchResult = null;
 
       if (!player) {
-        const prefixData = await PrefixSchema.findOne({ Guild: message.guild.id });
-        const defaultVolume = prefixData?.Volume || 80;
+        const [prefixData, resolvedSearchOptions] = await Promise.all([
+          getCachedGuildConfig(client, message.guild.id, () =>
+            findOneLean(PrefixSchema, { Guild: message.guild.id })
+          ),
+          getSearchOptionsForUser(message.author.id, query, client),
+        ]);
+        searchOptions = resolvedSearchOptions;
+        const parsedVolume = Number(prefixData?.Volume);
+        const defaultVolume = Number.isFinite(parsedVolume) && parsedVolume > 0 ? Math.min(100, Math.round(parsedVolume)) : 80;
+
+        const parallelSearchPromise = (searchOptions.engine === 'smart_selection'
+          ? performSmartSelection(query, message.author, client)
+          : client.manager.search(query, {
+              requester: message.author,
+              ...(searchOptions.engine ? { engine: searchOptions.engine } : {}),
+            })
+        ).catch(() => null);
 
         try {
-          // Wait 1s for voice state to initialize
-          await new Promise(resolve => setTimeout(resolve, 1000));
-
-          player = await client.manager.createPlayer({
-            guildId: message.guild.id,
-            voiceId: channel.id,
-            textId: message.channel.id,
-            volume: defaultVolume,
-            deaf: true,
-          });
+          const [createdPlayer, parallelRes] = await Promise.all([
+            client.manager.createPlayer({
+              guildId: message.guild.id,
+              voiceId: channel.id,
+              textId: message.channel.id,
+              volume: defaultVolume,
+              deaf: true,
+            }),
+            parallelSearchPromise,
+          ]);
+          player = createdPlayer;
+          searchResult = parallelRes;
 
           try {
             client.voiceHealthMonitor?.startMonitoring(player);
           } catch {}
         } catch (createError) {
           console.error("Player creation error:", createError);
-          // NEW Debug info for 400 errors
           if (createError.status === 400) {
             console.error("[400 DEBUG] Bad Request Details:", JSON.stringify(createError, null, 2));
             if (createError.path) console.error("[400 DEBUG] Target Path:", createError.path);
@@ -800,7 +838,7 @@ module.exports = {
                 guildId: message.guild.id,
                 voiceId: channel.id,
                 textId: message.channel.id,
-
+                volume: defaultVolume,
                 deaf: true,
               });
 
@@ -847,52 +885,60 @@ module.exports = {
         }
       }
 
+      if (!searchOptions) {
+        searchOptions = await getSearchOptionsForUser(message.author.id, query, client);
+      }
+
       const currentQueueSize = player.queue.size;
       const isPlaying = player.playing || player.paused;
       let addedTracks = [];
       let trackCounter = 0;
 
-      let searchResult = null;
       if (query) {
-        if (searchOptions.engine === 'smart_selection') {
-          searchResult = await performSmartSelection(query, message.author, client);
-        } else {
-          const searchOpts = { requester: message.author };
-          if (searchOptions.engine) {
-            searchOpts.engine = searchOptions.engine;
-          }
+        if (!searchResult) {
+          if (searchOptions.engine === 'smart_selection') {
+            searchResult = await performSmartSelection(query, message.author, client);
+          } else {
+            const searchOpts = { requester: message.author };
+            if (searchOptions.engine) {
+              searchOpts.engine = searchOptions.engine;
+            }
 
-          try {
-            searchResult = await player.search(query, searchOpts);
-          } catch (searchError) {
-            console.error("Initial search error:", searchError);
-            if (searchOptions.engine && searchOptions.engine !== 'ytsearch') {
-              try {
-                searchResult = await player.search(query, {
-                  requester: message.author,
-                  engine: 'ytsearch'
-                });
-
-                if (searchResult.tracks.length > 0) {
-                  const infoDisplay = new TextDisplayBuilder()
-                    .setContent(`**${client.emoji.info} Your preferred source encountered an error, searching YouTube instead...**`);
-
-                  const container = new ContainerBuilder()
-                    .addTextDisplayComponents(infoDisplay);
-
-                  await message.channel.send({
-                    components: [container],
-                    flags: MessageFlags.IsComponentsV2
+            try {
+              searchResult = await player.search(query, searchOpts);
+            } catch (searchError) {
+              console.error("Initial search error:", searchError);
+              if (searchOptions.engine && searchOptions.engine !== 'ytsearch') {
+                try {
+                  searchResult = await player.search(query, {
+                    requester: message.author,
+                    engine: 'ytsearch'
                   });
+
+                  if (searchResult.tracks.length > 0) {
+                    const infoDisplay = new TextDisplayBuilder()
+                      .setContent(`**${client.emoji.info} Your preferred source encountered an error, searching YouTube instead...**`);
+
+                    const container = new ContainerBuilder()
+                      .addTextDisplayComponents(infoDisplay);
+
+                    await message.channel.send({
+                      components: [container],
+                      flags: MessageFlags.IsComponentsV2
+                    });
+                  }
+                } catch (fallbackError) {
+                  console.error("Fallback search error:", fallbackError);
+                  searchResult = { tracks: [] };
                 }
-              } catch (fallbackError) {
-                console.error("Fallback search error:", fallbackError);
+              } else {
                 searchResult = { tracks: [] };
               }
-            } else {
-              searchResult = { tracks: [] };
             }
           }
+        }
+        if (!searchResult) {
+          searchResult = { tracks: [] };
         }
 
         if (!searchResult.tracks.length && searchOptions.engine && searchOptions.engine !== 'ytsearch' && searchOptions.engine !== 'smart_selection') {

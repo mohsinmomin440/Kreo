@@ -5,6 +5,6 @@ module.exports = {
   voldown: "🔉", volup: "🔊", skip: "⏭️", previous: "⏮️",
   shuffle: "🔀", suffle: "🔀", loop: "🔁", dance: "🎵", music: "🎵",
   like: "💜", favourite: "💜", autoplay: "♾️", config: "⚙️", utility: "🛠️",
-  filters: "🎚️", home: "🏠", youtube: "▶️", spotify: "🎵", ytmusic: "🎵",
+  filters: "🎚️", home: "🏠", search: "🔍", crown: "👑", youtube: "▶️", spotify: "🎵", ytmusic: "🎵",
   applemusic: "🎵", deezer: "🎵", jiosaavn: "🎵",
 };

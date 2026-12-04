@@ -11,7 +11,7 @@ const {
 const { convertTime } = require("../../utils/convert.js");
 const { hasAvailableNodes } = require("../../utils/nodeUtils");
 
-function getEngineFor(query) {
+function getEngineFor(query, client) {
   const isUrl =
     /^https?:\/\//.test(query) ||
     query.includes("youtube.com") ||
@@ -20,7 +20,7 @@ function getEngineFor(query) {
     query.includes("spotify.com") ||
     query.includes("deezer.com") ||
     query.includes("jiosaavn.com");
-  return isUrl ? undefined : "ytmsearch";
+  return isUrl ? undefined : (client?.config?.node_source || "ytmsearch");
 }
 
 function buildResultsContainer(client, tracks, cacheKey) {
@@ -32,7 +32,7 @@ function buildResultsContainer(client, tracks, cacheKey) {
   });
 
   const info = new TextDisplayBuilder().setContent(
-    `### 🔍 Search Results\n${lines.join("\n")}\n\n*Select a track number below to enqueue it.*`
+    `### ${client.emoji?.search || "🔍"} Search Results\n${lines.join("\n")}\n\n*Select a track number below to enqueue it.*`
   );
   const container = new ContainerBuilder().addTextDisplayComponents(info);
 
@@ -103,7 +103,7 @@ module.exports = {
     let result = null;
     try {
       result = await client.manager.search(query, {
-        engine: getEngineFor(query),
+        engine: getEngineFor(query, client),
         requester: interaction.user
       });
     } catch (e) {
@@ -174,7 +174,7 @@ module.exports = {
     let result = null;
     try {
       result = await client.manager.search(query, {
-        engine: getEngineFor(query),
+        engine: getEngineFor(query, client),
         requester: message.author
       });
     } catch (e) {

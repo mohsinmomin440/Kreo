@@ -130,7 +130,7 @@ module.exports = {
       } catch (e) {
         clearInterval(interval);
       }
-    }, 2000);
+    }, 5000);
 
     const cleanup = () => {
       if (interval) clearInterval(interval);

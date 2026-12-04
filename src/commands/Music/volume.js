@@ -8,7 +8,6 @@ const {
   MessageFlags
 } = require("discord.js");
 const sendActionLog = require("../../utils/actionLogger");
-const Wait = require("util").promisify(setTimeout);
 
 module.exports = {
   name: "volume",
@@ -59,12 +58,12 @@ module.exports = {
     }
 
     await player.setVolume(volume);
-    
-    await sendActionLog(client, interaction.guild, interaction.user, `Changed volume to ${volume}%`);
 
     const successDisplay = new TextDisplayBuilder().setContent(`**${client.emoji.check} Volume set to \`${volume}%\`**`);
     const container = new ContainerBuilder().addTextDisplayComponents(successDisplay);
-    return interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    const reply = await interaction.reply({ components: [container], flags: MessageFlags.IsComponentsV2 });
+    void sendActionLog(client, interaction.guild, interaction.user, `Changed volume to ${volume}%`);
+    return reply;
   },
 
   async execute(message, args, client, prefix) {
@@ -103,7 +102,6 @@ module.exports = {
       }
 
       await player.setVolume(volume);
-      await Wait(500);
 
       const successDisplay = new TextDisplayBuilder()
         .setContent(`**${client.emoji.check} Volume set to \`${volume}%\`**`);
@@ -188,7 +186,6 @@ module.exports = {
         }
 
         await currentPlayer.setVolume(newVolume);
-        await Wait(300);
 
         await interaction.update({
           components: [createVolumeContainer(newVolume)],

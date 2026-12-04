@@ -1,3 +1,17 @@
+const Prefix = require('../schema/prefix');
+const { findOneLean, getCachedGuildConfig } = require('./prefixCache');
+
+const AUTOPLAY_SEARCH_TIMEOUT_MS = 4000;
+
+function withTimeout(promise, ms, fallbackValue) {
+    let timer;
+    const timeoutPromise = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(fallbackValue), ms);
+        timer.unref?.();
+    });
+    return Promise.race([promise, timeoutPromise]).finally(() => clearTimeout(timer));
+}
+
 async function safeDestroyPlayer(player) {
     if (!player) return;
 
@@ -29,16 +43,15 @@ async function handleSessionError(error, player, client) {
     return false;
 }
 
-const Prefix = require('../schema/prefix');
-
 async function recreatePlayer(client, guildId, voiceId, textId) {
     try {
         if (client.manager.players.has(guildId)) {
             client.manager.players.delete(guildId);
         }
 
-        const data = await Prefix.findOne({ Guild: guildId });
-        const defaultVolume = data?.Volume || 80;
+        const data = await getCachedGuildConfig(client, guildId, () => findOneLean(Prefix, { Guild: guildId }));
+        const parsedVol = Number(data?.Volume);
+        const defaultVolume = Number.isFinite(parsedVol) && parsedVol > 0 ? Math.min(100, Math.round(parsedVol)) : 80;
 
         const newPlayer = await client.manager.createPlayer({
             guildId: guildId,
@@ -84,7 +97,6 @@ async function attemptAutoplay(client, player) {
 
         const lastTrack = player.data?.get("lastTrack") || null;
         if (!lastTrack || !lastTrack.title) {
-            player.data?.delete("autoplayInProgress");
             return;
         }
 
@@ -117,17 +129,13 @@ async function attemptAutoplay(client, player) {
                 const aa = normalize(a.author);
                 const ba = normalize(b.author);
 
-                // If title and author match exactly after normalization
                 if (at && bt && at === bt && aa && ba && aa === ba) return true;
-                
-                // If title matches exactly and artist is similar
                 if (at && bt && at === bt && (aa.includes(ba) || ba.includes(aa))) return true;
 
-                // Length check for similar tracks
-                if (at && bt && at === bt) {
-                    const aLen = Number(a.length || 0);
-                    const bLen = Number(b.length || 0);
-                    if (Math.abs(aLen - bLen) <= 5000) return true;
+                if (at && bt && at === bt && a.length && b.length) {
+                    const aLen = Number(a.length);
+                    const bLen = Number(b.length);
+                    if (Number.isFinite(aLen) && Number.isFinite(bLen) && Math.abs(aLen - bLen) <= 5000) return true;
                 }
             } catch { }
             return false;
@@ -149,15 +157,18 @@ async function attemptAutoplay(client, player) {
         const query = `${lastTrack.title} ${cleanAuthor(lastTrack.author)}`.trim();
         const engines = ["ytmsearch", "ytsearch", "spsearch", "amsearch", "dzsearch", "jssearch"];
 
-        // Search all platforms in parallel for better variety and speed
         const searchPromises = engines.map(async (engine) => {
             try {
-                const res = await player.search(query, {
-                    engine,
-                    requester: lastTrack.requester || client.user
-                });
+                const res = await withTimeout(
+                    player.search(query, {
+                        engine,
+                        requester: lastTrack.requester || client.user
+                    }),
+                    AUTOPLAY_SEARCH_TIMEOUT_MS,
+                    { tracks: [] }
+                );
                 return res?.tracks || [];
-            } catch (e) {
+            } catch {
                 return [];
             }
         });
@@ -165,7 +176,6 @@ async function attemptAutoplay(client, player) {
         const allResults = await Promise.all(searchPromises);
         const candidatePool = allResults.flat();
 
-        // Filter out same track and recently played tracks
         const filteredPool = candidatePool.filter(t => {
             const isSame = isSameTrack(lastTrack, t);
             const isRecent = recent.includes(t.identifier || extractYouTubeId(t.uri) || t.uri);
@@ -174,11 +184,9 @@ async function attemptAutoplay(client, player) {
 
         let foundTrack = null;
         if (filteredPool.length > 0) {
-            // Pick a random track from the top 5 relevant results to increase variety
             const varietyPool = filteredPool.slice(0, 5);
             foundTrack = varietyPool[Math.floor(Math.random() * varietyPool.length)];
-            
-            // Log which engine provided the track
+
             const engineIndex = allResults.findIndex(tracks => tracks.includes(foundTrack));
             if (engineIndex !== -1) {
                 player.data?.set("lastAutoplaySource", engines[engineIndex]);
@@ -187,12 +195,13 @@ async function attemptAutoplay(client, player) {
 
         if (!foundTrack) {
             client.logger?.log(`[Autoplay] No related tracks found for "${lastTrack.title}" in guild ${player.guildId}`, "debug");
-            player.data?.delete("autoplayInProgress");
             return;
         }
 
         if (!player.data?.get("autoplay") || player.playing || player.paused || player.queue.size > 0 ||
-            client.manager?.players.get(player.guildId) !== player) return;
+            client.manager?.players.get(player.guildId) !== player) {
+            return;
+        }
         player.queue.add(foundTrack);
         remember(foundTrack);
         client.logger?.log(`[Autoplay] Queued "${foundTrack.title}" (source: ${player.data?.get("lastAutoplaySource") || "unknown"}) in guild ${player.guildId}`, "log");
@@ -207,9 +216,11 @@ async function attemptAutoplay(client, player) {
     } catch (err) {
         client.logger?.log(`[Autoplay] Error: ${err.message}`, "error");
     } finally {
-        try {
-            if (acquired) player?.data?.delete("autoplayInProgress");
-        } catch {}
+        if (acquired) {
+            try {
+                player?.data?.delete("autoplayInProgress");
+            } catch {}
+        }
     }
 }
 

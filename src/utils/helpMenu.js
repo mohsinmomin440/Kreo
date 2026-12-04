@@ -4,6 +4,7 @@ const {
   TextDisplayBuilder, ThumbnailBuilder, escapeMarkdown,
 } = require("discord.js");
 const { isBotOwner } = require("./commandAccess");
+const { findOneLean, getCachedGuildConfig } = require("./prefixCache");
 
 const PAGE_SIZE = 8;
 const MENU_LIFETIME = 10 * 60_000;
@@ -164,7 +165,8 @@ async function componentsV2(interaction, client) {
   const category = action === "select" ? interaction.values?.[0] : savedCategory;
   if (category !== "home" && !categoriesFor(client, ownerId).some(item => item.key === category)) return reply("That category is not available to your account.");
   await interaction.deferUpdate();
-  const saved = await require("../schema/prefix").findOne({ Guild: interaction.guildId }).lean();
+  const prefixModel = require("../schema/prefix");
+  const saved = await getCachedGuildConfig(client, interaction.guildId, () => findOneLean(prefixModel, { Guild: interaction.guildId }));
   return interaction.editReply(buildHelpMenu(client, ownerId, saved?.Prefix || client.prefix, {
     category, page: action === "select" ? 0 : Number(savedPage), expiresAt,
   }));

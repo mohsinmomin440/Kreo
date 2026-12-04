@@ -77,7 +77,6 @@ module.exports = {
                 voiceId: data.VoiceId,
                 textId: data.TextId,
                 deaf: true,
-
               });
               created = true;
             } catch (e) {

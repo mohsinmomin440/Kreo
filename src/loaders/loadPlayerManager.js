@@ -1,5 +1,3 @@
-
-
 const { Kazagumo, KazagumoTrack } = require("kazagumo");
 const { Connectors, LoadType, Constants } = require("shoukaku");
 const { State } = Constants;
@@ -16,6 +14,22 @@ const searchEngines = {
 };
 
 const fallbackEngines = ["ytmsearch", "amsearch", "spsearch", "ytsearch"];
+const SEARCH_RESOLVE_TIMEOUT_MS = 4000;
+const SEARCH_CACHE_TTL_MS = 30_000;
+const MAX_SEARCH_CACHE_ENTRIES = 200;
+
+function resolveWithTimeout(node, query, timeoutMs = SEARCH_RESOLVE_TIMEOUT_MS) {
+  const work = Promise.resolve().then(() => node.rest.resolve(query)).catch(() => null);
+  if (typeof setTimeout !== "function" || typeof clearTimeout !== "function") {
+    return work;
+  }
+  let timer;
+  const timeoutPromise = new Promise((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+    timer.unref?.();
+  });
+  return Promise.race([work, timeoutPromise]).finally(() => clearTimeout(timer));
+}
 
 module.exports = function loadPlayerManager(client) {
   const manager = new Kazagumo(
@@ -35,19 +49,56 @@ module.exports = function loadPlayerManager(client) {
   );
 
   manager.searchEngines = searchEngines;
-
   manager.defaultSearchEngine = client.config.node_source;
+
+  const searchCache = new Map();
+  const volumeCache = new Map();
+  const VOLUME_CACHE_TTL_MS = 60_000;
+
+  function getCachedSearch(cacheKey) {
+    const entry = searchCache.get(cacheKey);
+    if (!entry) return null;
+    if (entry.expiresAt <= Date.now()) {
+      searchCache.delete(cacheKey);
+      return null;
+    }
+    return entry.res;
+  }
+
+  function setCachedSearch(cacheKey, res) {
+    if (searchCache.size >= MAX_SEARCH_CACHE_ENTRIES && !searchCache.has(cacheKey)) {
+      searchCache.delete(searchCache.keys().next().value);
+    }
+    searchCache.set(cacheKey, {
+      res,
+      expiresAt: Date.now() + SEARCH_CACHE_TTL_MS,
+    });
+  }
 
   const createPlayer = manager.createPlayer.bind(manager);
   manager.createPlayer = async function (options) {
     if (options.volume === undefined) {
-      const saved = await Prefix.findOne({ Guild: options.guildId }).lean();
-      const volume = Number(saved?.Volume);
-      options = { ...options, volume: Number.isFinite(volume) && volume > 0 ? Math.min(100, Math.round(volume)) : 80 };
+      let volume = 80;
+      const cached = volumeCache.get(options.guildId);
+      if (cached && cached.expiresAt > Date.now()) {
+        volume = cached.volume;
+      } else {
+        const saved = await Prefix.findOne({ Guild: options.guildId }).lean();
+        const parsed = Number(saved?.Volume);
+        volume = Number.isFinite(parsed) && parsed > 0 ? Math.min(100, Math.round(parsed)) : 80;
+        if (volumeCache.size >= 5000) volumeCache.delete(volumeCache.keys().next().value);
+        volumeCache.set(options.guildId, { volume, expiresAt: Date.now() + VOLUME_CACHE_TTL_MS });
+      }
+      options = { ...options, volume };
     }
     const player = await createPlayer(options);
     client.voiceHealthMonitor?.startMonitoring(player);
     return player;
+  };
+
+  manager.invalidateGuildVolume = function (guildId) {
+    if (guildId) volumeCache.delete(guildId);
+    else volumeCache.clear();
   };
 
   manager.search = async function (query, options = {}) {
@@ -61,11 +112,20 @@ module.exports = function loadPlayerManager(client) {
     const isUrl = /^https?:\/\//.test(query);
 
     if (isUrl) {
+      const cachedUrlRes = getCachedSearch(`url:${query}`);
+      if (cachedUrlRes) {
+        const result = processSearchResult(cachedUrlRes, options.requester);
+        if (result.tracks.length) return result;
+      }
+
       for (const node of nodes) {
-        const directRes = await node.rest.resolve(query).catch(() => null);
+        const directRes = await resolveWithTimeout(node, query);
         if (directRes && directRes.loadType !== LoadType.ERROR) {
           const result = processSearchResult(directRes, options.requester);
-          if (result.tracks.length) return result;
+          if (result.tracks.length) {
+            setCachedSearch(`url:${query}`, directRes);
+            return result;
+          }
         }
       }
 
@@ -82,11 +142,20 @@ module.exports = function loadPlayerManager(client) {
 
     for (const engine of searchEngineList) {
       const searchQuery = `${engine}:${query}`;
+      const cachedRes = getCachedSearch(searchQuery);
+      if (cachedRes) {
+        const result = processSearchResult(cachedRes, options.requester);
+        if (result.tracks.length) return result;
+      }
+
       for (const node of nodes) {
-        const res = await node.rest.resolve(searchQuery).catch(() => null);
+        const res = await resolveWithTimeout(node, searchQuery);
         if (res && res.loadType !== LoadType.ERROR && res.data) {
           const result = processSearchResult(res, options.requester);
-          if (result.tracks.length) return result;
+          if (result.tracks.length) {
+            setCachedSearch(searchQuery, res);
+            return result;
+          }
         }
       }
     }

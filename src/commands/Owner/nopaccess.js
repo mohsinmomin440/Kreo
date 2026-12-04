@@ -9,6 +9,7 @@ const {
 } = require("discord.js");
 const db = require("../../schema/noprefix");
 const lodash = require("lodash");
+const { invalidateNoPrefixCache } = require("../../utils/prefixCache");
 
 module.exports = {
   name: `nopaccess`,
@@ -185,6 +186,7 @@ module.exports = {
           { userId: user.id, guildId: "GLOBAL", noprefix: true },
           { expiresAt: newExpiresAt }
         );
+        invalidateNoPrefixCache(client, user.id);
 
         const successMessage = newExpiresAt
           ? `**${client.emoji.check} Extended ${user}'s No Prefix Access, Expiring**\n**<t:${Math.floor(newExpiresAt.getTime() / 1000)}:R>.**`
@@ -208,6 +210,7 @@ module.exports = {
         noprefix: true,
         expiresAt: expiresAt,
       });
+      invalidateNoPrefixCache(client, user.id);
 
       const successMessage = expiresAt
         ? `**${client.emoji.check} Granted ${user} No Prefix Access, Expiring**\n**<t:${Math.floor(expiresAt.getTime() / 1000)}:R>.**`
@@ -263,6 +266,7 @@ module.exports = {
         guildId: "GLOBAL",
         noprefix: true
       });
+      invalidateNoPrefixCache(client, user.id);
 
       const successDisplay = new TextDisplayBuilder()
         .setContent(`**${client.emoji.check} Successfully removed ${user} from No Prefix Access.**`);
@@ -281,6 +285,7 @@ module.exports = {
         guildId: "GLOBAL",
         noprefix: true
       });
+      invalidateNoPrefixCache(client);
 
       const count = result.deletedCount || 0;
 
@@ -613,6 +618,7 @@ module.exports = {
         },
         { upsert: true, new: true }
       );
+      invalidateNoPrefixCache(client, user.id);
 
       const successMessage = newExpiresAt
         ? `**${client.emoji.check} ${user} has been granted No Prefix Access.**\n**Expires:** <t:${Math.floor(newExpiresAt.getTime() / 1000)}:R>`
@@ -630,6 +636,7 @@ module.exports = {
     if (opt === `remove` || opt === `r` || opt === `-`) {
       if (args[1]?.toLowerCase() === 'all') {
         const result = await db.deleteMany({ guildId: "GLOBAL", noprefix: true });
+        invalidateNoPrefixCache(client);
         const count = result.deletedCount || 0;
 
         const successDisplay = new TextDisplayBuilder()
@@ -649,6 +656,7 @@ module.exports = {
       }
 
       const result = await db.deleteOne({ userId: user.id });
+      invalidateNoPrefixCache(client, user.id);
 
       if (result.deletedCount === 0) {
         const infoDisplay = new TextDisplayBuilder()

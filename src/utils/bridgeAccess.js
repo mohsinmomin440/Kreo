@@ -7,7 +7,7 @@ async function getPlaybackMember(client, guildId, userId, player = null) {
   if (!member || member.user.bot) return { status: "FORBIDDEN" };
   if (await Blacklist.findOne({ userId }).lean()) return { status: "FORBIDDEN" };
   if (!member.voice.channel) return { status: "NO_VOICE_CHANNEL" };
-  if (player && member.voice.channel.id !== player.voiceId) return { status: "DIFFERENT_VOICE_CHANNEL" };
+  if (player?.voiceId && member.voice.channel.id !== player.voiceId) return { status: "DIFFERENT_VOICE_CHANNEL" };
   return { guild, member, status: "OK" };
 }
 

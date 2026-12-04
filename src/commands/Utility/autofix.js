@@ -72,7 +72,7 @@ module.exports = {
 
       if (actionTaken) {
         const successDisplay = new TextDisplayBuilder()
-          .setContent(`### 🔧 **Autofix Complete!**\n> The bot's voice state and player have been forcefully reset.\n> You should now be able to use \`/play\` normally.`);
+          .setContent(`### ${client.emoji?.utility || "🔧"} **Autofix Complete!**\n> The bot's voice state and player have been forcefully reset.\n> You should now be able to use \`/play\` normally.`);
         
         const container = new ContainerBuilder()
           .addTextDisplayComponents(successDisplay);

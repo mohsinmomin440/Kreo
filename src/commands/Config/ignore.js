@@ -7,6 +7,7 @@ const {
 } = require("discord.js");
 const IgnoreChannelModel = require("../../schema/ignorechannel");
 const emoji = require("../../emojis");
+const { invalidateIgnoreCache } = require("../../utils/prefixCache");
 
 module.exports = {
   name: "ignore",
@@ -156,6 +157,7 @@ module.exports = {
         channelId: channel.id,
       });
       await newData.save();
+      invalidateIgnoreCache(client, message.guild.id);
 
       const successDisplay = new TextDisplayBuilder()
         .setContent(`**${client.emoji.check} Successfully added ${channel} to the ignore channel list.**`);
@@ -201,6 +203,7 @@ module.exports = {
           flags: MessageFlags.IsComponentsV2
         });
       } else {
+        invalidateIgnoreCache(client, message.guild.id);
         const successDisplay = new TextDisplayBuilder()
           .setContent(`**${client.emoji.check} Successfully removed ${channel} from the ignore channel list.**`);
 
@@ -255,6 +258,7 @@ module.exports = {
         });
       }
       await IgnoreChannelModel.deleteMany({ guildId: message.guild.id });
+      invalidateIgnoreCache(client, message.guild.id);
 
       const successDisplay = new TextDisplayBuilder()
         .setContent(`**${client.emoji.check} Successfully cleared the ignore channel list.**`);

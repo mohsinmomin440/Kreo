@@ -5,6 +5,7 @@ const {
 } = require("discord.js");
 const db = require("../../schema/prefix.js");
 const emoji = require("../../emojis");
+const { invalidatePrefixCache } = require("../../utils/prefixCache");
 
 module.exports = {
   name: "setprefix",
@@ -129,6 +130,9 @@ module.exports = {
         });
       }
     }
+
+    invalidatePrefixCache(client, message.guild.id);
+    client.manager?.invalidateGuildVolume?.(message.guild.id);
 
     const successDisplay = new TextDisplayBuilder()
       .setContent(`**${client.emoji.check} Prefix updated to \`${newPrefix}\`**`);

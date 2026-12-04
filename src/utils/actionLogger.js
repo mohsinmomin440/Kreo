@@ -6,6 +6,7 @@ const {
   TextDisplayBuilder,
 } = require("discord.js");
 const Logs = require("../schema/logs");
+const { findOneLean, getCachedLogsChannel } = require("./prefixCache");
 
 function formatSource(source) {
   const normalizedSource = String(source || "bot_commands").toLowerCase();
@@ -43,12 +44,14 @@ function formatActor(user, client) {
 
 async function sendActionLog(client, guild, user, action, track = null, options = {}) {
   try {
-    const logData = await Logs.findOne({ Guild: guild.id });
-    if (!logData?.Channel) {
+    const channelId = await getCachedLogsChannel(client, guild.id, () =>
+      findOneLean(Logs, { Guild: guild.id }, { Channel: 1, _id: 0 })
+    );
+    if (!channelId) {
       return;
     }
 
-    const channel = guild.channels.cache.get(logData.Channel);
+    const channel = guild.channels.cache.get(channelId);
     if (!channel) {
       return;
     }

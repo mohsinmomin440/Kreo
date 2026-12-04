@@ -169,7 +169,7 @@ async function fullFix(client, guildId, voiceChannel, message) {
 
     try {
         const guild = client.guilds.cache.get(guildId);
-        if (guild && voiceChannel && guild.members.me) {
+        if (guild && voiceChannel && guild.members.me?.voice) {
             try {
                 await guild.members.me.voice.setChannel(voiceChannel);
             } catch (voiceError) {

@@ -4,16 +4,40 @@ const IDLE_REFRESH_MS = 5 * 60 * 1000;
 const refreshes = new WeakMap();
 const catalogEngines = new Set(["spsearch", "spotify", "amsearch", "applemusic", "apple_music", "dzsearch", "deezer", "jssearch", "jiosaavn"]);
 
+// LRU Cache for normalized strings to avoid expensive regex operations
+const normalizedCache = new Map();
+const MAX_CACHE_SIZE = 500;
+
 function normalized(value) {
-  return String(value || "").normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
+  if (value === undefined || value === null) return "";
+
+  // Check cache first
+  if (normalizedCache.has(value)) {
+    return normalizedCache.get(value);
+  }
+
+  const str = String(value);
+  const result = str.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase()
     .replace(/\s*-\s*topic\s*$/i, "")
     .replace(/[\[(][^\])]*(?:official|lyrics|audio|video)[^\])]*[\])]/gi, " ")
     .replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+  // Set cache with size limit (LRU-like behavior)
+  if (normalizedCache.size >= MAX_CACHE_SIZE) {
+    const firstKey = normalizedCache.keys().next().value;
+    normalizedCache.delete(firstKey);
+  }
+  normalizedCache.set(value, result);
+  return result;
 }
 
 function audioEngines(client, player) {
   const configured = client.config?.node_source || player.kazagumo?.defaultSearchEngine || client.manager?.defaultSearchEngine;
-  return [...new Set([configured && !catalogEngines.has(String(configured).toLowerCase()) ? configured : null, "ytmsearch", "ytsearch"].filter(Boolean))];
+  const configuredLower = String(configured || "").toLowerCase();
+  if (configured && !catalogEngines.has(configuredLower)) {
+    return [configured, "ytmsearch", "ytsearch"];
+  }
+  return ["ytmsearch", "ytsearch"];
 }
 
 function asTrack(value, requester, encoded) {
@@ -123,8 +147,12 @@ async function resolveDashboardTrack(client, player, input, requester) {
 
 async function refreshIdleDashboardVoice(player, channelId) {
   if (!player || player.playing || player.paused || !channelId || player.voiceId !== channelId) return false;
-  const lastActivity = Number(player.data?.get("lastActivityTime") || player.data?.get("monitorStartTime"));
-  if (!Number.isFinite(lastActivity) || lastActivity <= 0 || Date.now() - lastActivity <= IDLE_REFRESH_MS) return false;
+  const lastActivityTime = player.data?.get("lastActivityTime");
+  const monitorStartTime = player.data?.get("monitorStartTime");
+  const lastActivity = (lastActivityTime && lastActivityTime > 0) ? lastActivityTime :
+                        (monitorStartTime && monitorStartTime > 0) ? monitorStartTime :
+                        Date.now();
+  if (!Number.isFinite(lastActivity) || Date.now() - lastActivity <= IDLE_REFRESH_MS) return false;
   const pending = refreshes.get(player);
   if (pending) return pending;
   const refresh = (async () => {

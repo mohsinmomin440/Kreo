@@ -227,7 +227,9 @@ module.exports = {
             source: displayTrack.requestSource || "bot_commands",
           });
         }
-      } catch (e) { console.error("Error in playerStart catch block:", e); }
+      } catch (e) {
+        console.error("Error in playerStart track metadata/logging block:", e);
+      }
 
       const container = await createNowPlayingContainer(client, player, displayTrack);
 

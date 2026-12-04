@@ -9,11 +9,22 @@ const {
 } = require("discord.js");
 const fs = require("fs");
 const path = require("path");
-const { getCommandRestriction, checkCommandCooldown } = require("../../utils/commandAccess");
+const { isBotOwner, getCommandRestriction, checkCommandCooldown } = require("../../utils/commandAccess");
+const { findOneLean, getCachedGuildConfig } = require("../../utils/prefixCache");
 const db = require("../../schema/prefix.js");
 const db3 = require("../../schema/setup");
 const sendActionLog = require("../../utils/actionLogger");
 const biosetCommandPath = path.join(__dirname, "../../commands/Profile/bioset.js");
+
+function getCmdWebhookClient(client, url) {
+  const { WebhookClient } = require("discord.js");
+  if (!client) return new WebhookClient({ url });
+  if (!client._cmdWebhookClient || client._cmdWebhookUrl !== url) {
+    client._cmdWebhookClient = new WebhookClient({ url });
+    client._cmdWebhookUrl = url;
+  }
+  return client._cmdWebhookClient;
+}
 
 module.exports = {
   name: "interactionCreate",
@@ -26,19 +37,28 @@ module.exports = {
     let prefix = client.prefix;
     const commandForAccess = client.slashCommands.get(interaction.commandName) ||
       client.commands.get(interaction.customId?.split("_")[0]);
+    if (commandForAccess?.owner && !isBotOwner(client, interaction.user.id)) {
+      if (interaction.type === InteractionType.ApplicationCommandAutocomplete) return interaction.respond([]).catch(() => {});
+      return interaction.reply({ content: "Only the bot owners can use this command.", flags: MessageFlags.Ephemeral }).catch(() => {});
+    }
+    const isAppCommand = interaction.type === InteractionType.ApplicationCommand && Boolean(commandForAccess);
     try {
-      const restriction = await getCommandRestriction(client, {
-        command: commandForAccess, userId: interaction.user.id,
-        guildId: interaction.guildId, channelId: interaction.channelId,
-      });
+      const [restriction, saved] = await Promise.all([
+        getCommandRestriction(client, {
+          command: commandForAccess, userId: interaction.user.id,
+          guildId: interaction.guildId, channelId: interaction.channelId,
+        }),
+        isAppCommand
+          ? getCachedGuildConfig(client, interaction.guildId, () => findOneLean(db, { Guild: interaction.guildId }))
+          : Promise.resolve(null),
+      ]);
       if (restriction) {
         if (interaction.type === InteractionType.ApplicationCommandAutocomplete) return interaction.respond([]).catch(() => {});
         return interaction.reply({ content: restriction, flags: MessageFlags.Ephemeral }).catch(() => {});
       }
-      if (interaction.type === InteractionType.ApplicationCommand && commandForAccess) {
+      if (isAppCommand) {
         const wait = checkCommandCooldown(interaction.user.id, commandForAccess);
         if (wait) return interaction.reply({ content: `Please wait ${wait}s before using this command again.`, flags: MessageFlags.Ephemeral }).catch(() => {});
-        const saved = await db.findOne({ Guild: interaction.guildId }).lean();
         if (saved?.Prefix) prefix = saved.Prefix;
       }
     } catch (error) {
@@ -261,8 +281,8 @@ module.exports = {
         }
 
         if (client.config.Webhooks?.cmdrun && client.config.Webhooks.cmdrun.startsWith("https://discord.com/api/webhooks/")) {
-          const { WebhookClient, EmbedBuilder } = require("discord.js");
-          const web = new WebhookClient({ url: client.config.Webhooks.cmdrun });
+          const { EmbedBuilder } = require("discord.js");
+          const web = getCmdWebhookClient(client, client.config.Webhooks.cmdrun);
 
           const getCommandString = () => {
             let cmdString = `/${interaction.commandName}`;
@@ -415,27 +435,26 @@ module.exports = {
         switch (interaction.customId) {
           case "pause":
             await player.pause(!player.shoukaku.paused);
-            await updateNowPlayingButtons(client, player, player.shoukaku.paused);
-            emitDashboardPlayerState(client, player);
-            await sendActionLog(client, interaction.guild, interaction.user, player.shoukaku.paused ? "Paused music" : "Resumed music", player.queue.current);
             await interaction.reply({ 
               content: `**${client.emoji.check} Player ${player.shoukaku.paused ? "Paused" : "Resumed"}**`, 
               flags: MessageFlags.Ephemeral 
             }).catch(() => { });
+            updateNowPlayingButtons(client, player, player.shoukaku.paused).catch(() => {});
+            emitDashboardPlayerState(client, player);
+            void sendActionLog(client, interaction.guild, interaction.user, player.shoukaku.paused ? "Paused music" : "Resumed music", player.queue.current);
             break;
 
           case "skip":
             const currentTrack = player.queue.current;
             await player.skip();
-            await sendActionLog(client, interaction.guild, interaction.user, "Skipped music", currentTrack);
             await interaction.reply({ 
               content: `**${client.emoji.check} Skipped current track**`, 
               flags: MessageFlags.Ephemeral 
             }).catch(() => { });
+            void sendActionLog(client, interaction.guild, interaction.user, "Skipped music", currentTrack);
             break;
 
           case "stop":
-            await sendActionLog(client, interaction.guild, interaction.user, "Stopped music");
             player.data.set("autoplay", false);
             player.queue.clear();
             player.loop = "none";
@@ -448,6 +467,7 @@ module.exports = {
               content: `**${client.emoji.check} Player Stopped**`, 
               flags: MessageFlags.Ephemeral 
             }).catch(() => { });
+            void sendActionLog(client, interaction.guild, interaction.user, "Stopped music");
             break;
 
           case "loop":

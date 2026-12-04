@@ -12,6 +12,52 @@ const BlacklistSchema = require("../../schema/blacklist");
 const IgnoreChannelModel = require("../../schema/ignorechannel");
 const NoPrefixSchema = require("../../schema/noprefix");
 const { checkCommandCooldown } = require("../../utils/commandAccess");
+const {
+  findOneLean,
+  getCachedGuildConfig,
+  getCachedIgnoreChannel,
+  getCachedBlacklist,
+  getCachedNoPrefix,
+} = (() => {
+  try {
+    return require("../../utils/prefixCache");
+  } catch {
+    const findOne = (Model, query, projection) => {
+      const q = projection !== undefined ? Model.findOne(query, projection) : Model.findOne(query);
+      return q && typeof q.lean === "function" ? q.lean() : q;
+    };
+    return {
+      findOneLean: findOne,
+      getCachedGuildConfig: (_c, _g, fetcher) => fetcher(),
+      getCachedIgnoreChannel: (_c, _g, _ch, fetcher) => fetcher(),
+      getCachedBlacklist: (_c, _u, fetcher) => fetcher(),
+      getCachedNoPrefix: (_c, _u, fetcher) => fetcher(),
+    };
+  }
+})();
+
+const mentionRegexCache = new Map();
+
+function getMentionRegexes(botId) {
+  let cached = mentionRegexCache.get(botId);
+  if (!cached) {
+    cached = {
+      prefix: new RegExp(`^<@!?${botId}>`),
+      exact: new RegExp(`^<@!?${botId}>( |)$`),
+    };
+    mentionRegexCache.set(botId, cached);
+  }
+  return cached;
+}
+
+function getCmdWebhookClient(client, url) {
+  if (!client) return new WebhookClient({ url });
+  if (!client._cmdWebhookClient || client._cmdWebhookUrl !== url) {
+    client._cmdWebhookClient = new WebhookClient({ url });
+    client._cmdWebhookUrl = url;
+  }
+  return client._cmdWebhookClient;
+}
 
 module.exports = {
   name: "messageCreate",
@@ -19,7 +65,8 @@ module.exports = {
   run: async (client, message) => {
     if (message.author.bot || !message.guild) return;
 
-    const mentionPrefix = message.content.match(new RegExp(`^<@!?${client.user.id}>`))?.[0];
+    const { prefix: mentionPrefixRegex, exact: exactMentionRegex } = getMentionRegexes(client.user.id);
+    const mentionPrefix = message.content.match(mentionPrefixRegex)?.[0];
     const candidatePrefix = mentionPrefix || (message.content.startsWith(client.prefix) ? client.prefix : null);
     const candidateName = candidatePrefix
       ? message.content.slice(candidatePrefix.length).trim().split(/ +/, 1)[0]?.toLowerCase()
@@ -27,12 +74,20 @@ module.exports = {
     const precheckBlacklist = Boolean(candidateName && (client.commands.has(candidateName) || client.aliases.has(candidateName)));
 
     const [prefixData, isIgnored, precheckedBlacklist] = await Promise.all([
-      PrefixSchema.findOne({ Guild: message.guild.id }, { Prefix: 1, _id: 0 }).lean(),
-      IgnoreChannelModel.findOne({
-        guildId: message.guild.id,
-        channelId: message.channel.id
-      }).lean(),
-      precheckBlacklist ? BlacklistSchema.findOne({ userId: message.author.id }).lean() : Promise.resolve(null),
+      getCachedGuildConfig(client, message.guild.id, () =>
+        findOneLean(PrefixSchema, { Guild: message.guild.id }, { Prefix: 1, Volume: 1, _id: 0 })
+      ),
+      getCachedIgnoreChannel(client, message.guild.id, message.channel.id, () =>
+        findOneLean(IgnoreChannelModel, {
+          guildId: message.guild.id,
+          channelId: message.channel.id
+        })
+      ),
+      precheckBlacklist
+        ? getCachedBlacklist(client, message.author.id, () =>
+            findOneLean(BlacklistSchema, { userId: message.author.id }, { _id: 1 })
+          )
+        : Promise.resolve(null),
     ]);
 
     if (isIgnored) {
@@ -42,8 +97,7 @@ module.exports = {
     const savedPrefix = prefixData ? prefixData.Prefix : null;
     const prefix = savedPrefix || client.prefix;
 
-    const mention = new RegExp(`^<@!?${client.user.id}>( |)$`);
-    if (message.content.match(mention)) {
+    if (exactMentionRegex.test(message.content)) {
       if (!message.guild.members.me.permissions.has(PermissionsBitField.Flags.SendMessages) || !message.guild.members.me.permissions.has(PermissionsBitField.Flags.EmbedLinks)) {
         return;
       }
@@ -68,18 +122,20 @@ module.exports = {
     let usedPrefix = '';
     if (message.content.startsWith(prefix)) {
       usedPrefix = prefix;
-    } else if (message.content.match(new RegExp(`^<@!?${client.user.id}>`))) {
-      usedPrefix = message.content.match(new RegExp(`^<@!?${client.user.id}>`))[0];
+    } else if (mentionPrefix) {
+      usedPrefix = mentionPrefix;
     } else {
-      const hasNoPrefix = await NoPrefixSchema.findOne({
-        userId: message.author.id,
-        guildId: "GLOBAL",
-        noprefix: true,
-        $or: [
-          { expiresAt: null },
-          { expiresAt: { $gt: Date.now() } }
-        ]
-      }).lean();
+      const hasNoPrefix = await getCachedNoPrefix(client, message.author.id, () =>
+        findOneLean(NoPrefixSchema, {
+          userId: message.author.id,
+          guildId: "GLOBAL",
+          noprefix: true,
+          $or: [
+            { expiresAt: null },
+            { expiresAt: { $gt: Date.now() } }
+          ]
+        })
+      );
 
       if (!hasNoPrefix) {
         return;
@@ -97,7 +153,9 @@ module.exports = {
 
     const isBlacklisted = precheckBlacklist
       ? precheckedBlacklist
-      : await BlacklistSchema.findOne({ userId: message.author.id }).lean();
+      : await getCachedBlacklist(client, message.author.id, () =>
+          findOneLean(BlacklistSchema, { userId: message.author.id }, { _id: 1 })
+        );
     if (isBlacklisted) {
       const blacklistDisplay = new TextDisplayBuilder()
         .setContent(`**${client.emoji.warn} You have been blacklisted from using the bot!**`);
@@ -209,7 +267,7 @@ module.exports = {
       await command.execute(message, args, client, prefix);
 
       if (client.config.Webhooks?.cmdrun && client.config.Webhooks.cmdrun.startsWith("https://discord.com/api/webhooks/")) {
-        const web = new WebhookClient({ url: client.config.Webhooks.cmdrun });
+        const web = getCmdWebhookClient(client, client.config.Webhooks.cmdrun);
 
         const commandlog = new EmbedBuilder()
           .setAuthor({ name: message.author.tag, iconURL: message.author.displayAvatarURL({ dynamic: true }) })

@@ -4,7 +4,6 @@ const {
   MessageFlags
 } = require("discord.js");
 const sendActionLog = require("../../utils/actionLogger");
-const Wait = require("util").promisify(setTimeout);
 const emoji = require("../../emojis");
 
 module.exports = {
@@ -84,7 +83,6 @@ module.exports = {
     emitDashboardPlayerState(client, player, { paused: false, playing: false });
 
     await player.skip();
-    await Wait(500);
 
     const successDisplay = new TextDisplayBuilder()
       .setContent(`**${client.emoji.check} Stopped the music**`);
@@ -92,11 +90,11 @@ module.exports = {
     const container = new ContainerBuilder()
       .addTextDisplayComponents(successDisplay);
 
-    await sendActionLog(client, message.guild, message.author, "Stopped music");
-
-    message.reply({
+    await message.reply({
       components: [container],
       flags: MessageFlags.IsComponentsV2
     });
+
+    void sendActionLog(client, message.guild, message.author, "Stopped music");
   },
 };

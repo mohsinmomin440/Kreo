@@ -182,7 +182,11 @@ class VoiceHealthMonitor {
             }
 
             const isIdle = !player.playing && !player.paused;
-            const lastActivity = player.data?.get('lastActivityTime') || player.data?.get('monitorStartTime') || Date.now();
+            const lastActivityTime = player.data?.get('lastActivityTime');
+            const monitorStartTime = player.data?.get('monitorStartTime');
+            const lastActivity = (lastActivityTime && lastActivityTime > 0) ? lastActivityTime :
+                                  (monitorStartTime && monitorStartTime > 0) ? monitorStartTime :
+                                  Date.now();
             const idleDuration = Date.now() - lastActivity;
 
             if (isIdle && idleDuration > this.IDLE_THRESHOLD) {
@@ -212,7 +216,25 @@ class VoiceHealthMonitor {
                 'log'
             );
 
-            if (player && player.voiceId) {
+            if (!player || !player.voiceId) {
+                this.client.logger?.log(
+                    `[VoiceHealth] Player not available for guild ${guild.id}, skipping refresh`,
+                    'debug'
+                );
+                return;
+            }
+
+            // Check if player still exists in manager
+            const currentPlayer = this.client.manager?.players?.get(guild.id);
+            if (!currentPlayer || currentPlayer !== player) {
+                this.client.logger?.log(
+                    `[VoiceHealth] Player was destroyed for guild ${guild.id}, skipping refresh`,
+                    'debug'
+                );
+                return;
+            }
+
+            if (player.voiceId) {
                 try {
                     await player.setVoiceChannel(voiceChannel.id);
 

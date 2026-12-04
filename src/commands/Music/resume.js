@@ -96,12 +96,14 @@ module.exports = {
     const container = new ContainerBuilder()
       .addTextDisplayComponents(successDisplay);
 
-    const sendActionLog = require("../../utils/actionLogger");
-    await sendActionLog(client, message.guild, message.author, "Resumed music", song);
-
-    return message.reply({
+    const reply = await message.reply({
       components: [container],
       flags: MessageFlags.IsComponentsV2
     });
+
+    const sendActionLog = require("../../utils/actionLogger");
+    void sendActionLog(client, message.guild, message.author, "Resumed music", song);
+
+    return reply;
   },
 };

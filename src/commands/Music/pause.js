@@ -98,11 +98,13 @@ module.exports = {
     const container = new ContainerBuilder()
       .addTextDisplayComponents(successDisplay);
 
-    await sendActionLog(client, message.guild, message.author, "Paused music", song);
-
-    return message.reply({
+    const reply = await message.reply({
       components: [container],
       flags: MessageFlags.IsComponentsV2
     });
+
+    void sendActionLog(client, message.guild, message.author, "Paused music", song);
+
+    return reply;
   },
 };
