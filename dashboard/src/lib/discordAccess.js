@@ -1,6 +1,8 @@
 const MANAGE_GUILD = 0x20;
 const ADMINISTRATOR = 0x8;
 const GUILD_CACHE_TTL_MS = 5 * 60_000;
+const GUILD_CACHE_SWEEP_MS = 60_000;
+let lastGuildSweep = 0;
 
 const discordGuildCache = globalThis.__kreoDiscordGuildCache || new Map();
 const discordGuildInflight = globalThis.__kreoDiscordGuildInflight || new Map();
@@ -21,8 +23,11 @@ export async function fetchDiscordGuilds(accessToken) {
   const cacheKey = accessToken;
   const cachedEntry = discordGuildCache.get(cacheKey);
   const currentTime = Date.now();
-  for (const [id, entry] of discordGuildCache) {
-    if (entry.expiresAt <= currentTime && !entry.retryAfterUntil) discordGuildCache.delete(id);
+  if (currentTime - lastGuildSweep >= GUILD_CACHE_SWEEP_MS || discordGuildCache.size >= 1000) {
+    lastGuildSweep = currentTime;
+    for (const [id, entry] of discordGuildCache) {
+      if (entry.expiresAt <= currentTime && !entry.retryAfterUntil) discordGuildCache.delete(id);
+    }
   }
 
   if (cachedEntry?.guilds && cachedEntry.expiresAt > currentTime) {

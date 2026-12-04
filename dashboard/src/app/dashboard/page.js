@@ -29,7 +29,9 @@ export default function DashboardSelect() {
     if (status !== "authenticated") return;
     let controller;
     let mounted = true;
-    async function load() {
+    let lastFetchedAt = 0;
+    async function load(force = false) {
+      if (!force && lastFetchedAt && Date.now() - lastFetchedAt < 30_000) return;
       controller?.abort(); controller = new AbortController();
       const active = controller;
       try {
@@ -42,12 +44,13 @@ export default function DashboardSelect() {
         const joined = await botRes.json();
         if (!botRes.ok || !Array.isArray(joined)) throw new Error("We could not check your connected servers. Try refreshing the list.");
         if (!mounted || active.signal.aborted) return;
+        lastFetchedAt = Date.now();
         setBotGuilds(joined); setError("");
       } catch (cause) { if (mounted && !active.signal.aborted) setError(cause.message || "Could not load your servers."); }
       finally { if (mounted && !active.signal.aborted) setLoading(false); }
     }
-    load();
-    const onFocus = () => { if (document.visibilityState === "visible") load(); };
+    load(true);
+    const onFocus = () => { if (document.visibilityState === "visible") load(false); };
     window.addEventListener("focus",onFocus);
     return () => { mounted = false; controller?.abort(); window.removeEventListener("focus",onFocus); };
   },[status,reload]);

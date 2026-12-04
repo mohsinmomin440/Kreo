@@ -24,7 +24,7 @@ export default function DashboardLayout({ children }) {
   useEffect(() => {
     if (!guildId || status !== "authenticated") return;
     const controller = new AbortController();
-    fetch("/api/settings/" + guildId, { cache: "no-store", signal: controller.signal })
+    fetch("/api/settings/" + guildId + "?accessOnly=1", { cache: "no-store", signal: controller.signal })
       .then(response => { if (!controller.signal.aborted && (response.ok || response.status === 403 || response.status === 401)) { setSettingsGuild(guildId); setSettingsAccess(response.ok); } })
       .catch(() => {});
     return () => controller.abort();

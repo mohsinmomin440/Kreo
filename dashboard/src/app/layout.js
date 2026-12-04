@@ -65,9 +65,9 @@ export const metadata = {
       "Control music, queue, playback, and server music settings from a fast real-time Discord dashboard built for Kreo.",
     images: [
       {
-        url: "/branding/kreo-banner-v2.webp",
-        width: 1600,
-        height: 640,
+        url: "/branding/kreo-banner-v3.png",
+        width: 510,
+        height: 180,
         alt: "Kreo Dashboard preview",
       },
     ],
@@ -77,7 +77,7 @@ export const metadata = {
     title: "Kreo Dashboard | Discord Music Dashboard",
     description:
       "Real-time Discord music control with Kreo Dashboard.",
-    images: ["/branding/kreo-banner-v2.webp"],
+    images: ["/branding/kreo-banner-v3.png"],
   },
   appleWebApp: {
     capable: true,
@@ -85,9 +85,9 @@ export const metadata = {
     statusBarStyle: "black-translucent",
   },
   icons: {
-    icon: "/branding/kreo-icon-192-v2.png",
-    shortcut: "/branding/kreo-icon-192-v2.png",
-    apple: "/branding/kreo-icon-192-v2.png",
+    icon: "/branding/kreo-icon-192-v3.png",
+    shortcut: "/branding/kreo-icon-192-v3.png",
+    apple: "/branding/kreo-icon-192-v3.png",
   },
 };
 

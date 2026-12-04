@@ -15,30 +15,43 @@ export default function GlobalLeaderboardPage() {
 
   useEffect(() => {
     let mounted = true;
+    let loadedStatic = false;
 
-    async function loadData() {
+    async function loadData(includeStatic = false) {
       try {
-        const [leaderboardRes, guildsRes] = await Promise.all([
-          fetch("/api/leaderboard", { cache: "no-store" }),
-          fetch("/api/discord/guilds", { cache: "no-store" }),
-        ]);
+        if (includeStatic || !loadedStatic) {
+          const [leaderboardRes, guildsRes, likedData] = await Promise.all([
+            fetch("/api/leaderboard", { cache: "no-store" }),
+            fetch("/api/discord/guilds", { cache: "no-store" }),
+            fetch("/api/user/liked", { cache: "no-store" })
+              .then((response) => response.json().catch(() => ({})))
+              .catch(() => ({})),
+          ]);
 
-        const leaderboardData = await leaderboardRes.json().catch(() => ({}));
-        if (!leaderboardRes.ok || !guildsRes.ok) throw new Error("Live activity could not be loaded. Retrying shortly.");
-        const guildsData = await guildsRes.json().catch(() => []);
-        const likedData = await fetch("/api/user/liked", { cache: "no-store" })
-          .then((response) => response.json().catch(() => ({})))
-          .catch(() => ({}));
+          const leaderboardData = await leaderboardRes.json().catch(() => ({}));
+          if (!leaderboardRes.ok || !guildsRes.ok) throw new Error("Live activity could not be loaded. Retrying shortly.");
+          const guildsData = await guildsRes.json().catch(() => []);
 
-        if (!mounted) {
-          return;
+          if (!mounted) {
+            return;
+          }
+
+          loadedStatic = true;
+          setEntries(Array.isArray(leaderboardData.entries) ? leaderboardData.entries : []);
+          setLoadError("");
+          setMemberGuildIds(Array.isArray(guildsData) ? guildsData.map((guild) => guild.id) : []);
+          const songs = Array.isArray(likedData?.songs) ? likedData.songs : [];
+          setLikedUris(new Set(songs.map((song) => song.url).filter(Boolean)));
+        } else {
+          const leaderboardRes = await fetch("/api/leaderboard", { cache: "no-store" });
+          const leaderboardData = await leaderboardRes.json().catch(() => ({}));
+          if (!leaderboardRes.ok) throw new Error("Live activity could not be loaded. Retrying shortly.");
+          if (!mounted) {
+            return;
+          }
+          setEntries(Array.isArray(leaderboardData.entries) ? leaderboardData.entries : []);
+          setLoadError("");
         }
-
-        setEntries(Array.isArray(leaderboardData.entries) ? leaderboardData.entries : []);
-        setLoadError("");
-        setMemberGuildIds(Array.isArray(guildsData) ? guildsData.map((guild) => guild.id) : []);
-        const songs = Array.isArray(likedData?.songs) ? likedData.songs : [];
-        setLikedUris(new Set(songs.map((song) => song.url).filter(Boolean)));
       } catch (error) {
         if (mounted) {
           console.error(error);
@@ -52,8 +65,11 @@ export default function GlobalLeaderboardPage() {
       }
     }
 
-    loadData();
-    const refreshInterval = setInterval(loadData, 8000);
+    loadData(true);
+    const refreshInterval = setInterval(() => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      loadData(false);
+    }, 8000);
     return () => {
       mounted = false;
       clearInterval(refreshInterval);

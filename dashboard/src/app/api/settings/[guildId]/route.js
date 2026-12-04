@@ -51,7 +51,8 @@ async function notifyBot(guildId, type) {
           ? { "x-kreo-bridge-secret": runtimeConfig.dashboard.bridgeSecret }
           : {}),
       },
-      body: JSON.stringify({ guildId, type })
+      body: JSON.stringify({ guildId, type }),
+      signal: AbortSignal.timeout(3000),
     });
   } catch (e) {
     console.error("Failed to notify bot bridge", e);
@@ -74,10 +75,10 @@ export async function GET(req, { params }) {
   if (!guildId) {
     return NextResponse.json({ error: "Missing guildId" }, { status: 400 });
   }
+
+  const accessOnly = new URL(req.url).searchParams.get("accessOnly") === "1";
   
   try {
-    await dbConnect();
-    
     const session = await getServerSession(authOptions);
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
@@ -99,6 +100,18 @@ export async function GET(req, { params }) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
 
+    if (accessOnly) {
+      return NextResponse.json({
+        access: {
+          isOwner: access.isOwner,
+          canViewSettings: access.canManage,
+          canEditRestrictedSettings: access.isOwner,
+        },
+      });
+    }
+
+    await dbConnect();
+
     // Register models if not already registered - Matching Bot's model names exactly
     const AutoReconnect = mongoose.models.autoreconnect || mongoose.model("autoreconnect", autoReconnectSchema);
     const Prefix = mongoose.models.prefix || mongoose.model("prefix", prefixSchema);
@@ -107,11 +120,11 @@ export async function GET(req, { params }) {
     const IgnoreChannel = mongoose.models.ignorechannel || mongoose.model("ignorechannel", ignoreChannelSchema);
 
     const [auto247, prefixData, logsData, voiceRoleData, ignoreChannelsData] = await Promise.all([
-      AutoReconnect.findOne({ Guild: guildId }),
-      Prefix.findOne({ Guild: guildId }),
-      Logs.findOne({ Guild: guildId }),
-      VoiceRole.findOne({ guildId: guildId }),
-      IgnoreChannel.find({ guildId: guildId })
+      AutoReconnect.findOne({ Guild: guildId }).lean(),
+      Prefix.findOne({ Guild: guildId }).lean(),
+      Logs.findOne({ Guild: guildId }).lean(),
+      VoiceRole.findOne({ guildId: guildId }).lean(),
+      IgnoreChannel.find({ guildId: guildId }).lean()
     ]);
 
     return NextResponse.json({
@@ -211,6 +224,8 @@ export async function POST(req, { params }) {
       );
     }
 
+    const pendingNotifications = [];
+
     // Update Prefix & Volume
     if (body.prefix !== undefined || body.volume !== undefined) {
       const updateData = { Guild: guildId };
@@ -222,14 +237,14 @@ export async function POST(req, { params }) {
         updateData,
         { upsert: true, returnDocument: 'after' }
       );
-      if (body.prefix !== undefined) await notifyBot(guildId, "prefix");
-      if (body.volume !== undefined) await notifyBot(guildId, "volume");
+      if (body.prefix !== undefined) pendingNotifications.push(notifyBot(guildId, "prefix"));
+      if (body.volume !== undefined) pendingNotifications.push(notifyBot(guildId, "volume"));
     }
 
     // Update 24/7 Mode
     if (body.is247Enabled === false) {
       await AutoReconnect.findOneAndDelete({ Guild: guildId });
-      await notifyBot(guildId, "247");
+      pendingNotifications.push(notifyBot(guildId, "247"));
     } else if (body.is247Enabled === true) {
       if (!body.voiceChannel || !body.textChannel) {
         return NextResponse.json({ error: "Voice and Text channels are required to enable 24/7 mode." }, { status: 400 });
@@ -239,7 +254,7 @@ export async function POST(req, { params }) {
         { Guild: guildId, VoiceId: body.voiceChannel, TextId: body.textChannel },
         { upsert: true, returnDocument: 'after' }
       );
-      await notifyBot(guildId, "247");
+      pendingNotifications.push(notifyBot(guildId, "247"));
     }
 
     // Update Logs
@@ -253,6 +268,7 @@ export async function POST(req, { params }) {
           { upsert: true, returnDocument: 'after' }
         );
       }
+      pendingNotifications.push(notifyBot(guildId, "logs"));
     }
 
     // Update Voice Role
@@ -275,6 +291,11 @@ export async function POST(req, { params }) {
         const ignoreEntries = body.ignoredChannels.map(id => ({ guildId: guildId, channelId: id }));
         await IgnoreChannel.insertMany(ignoreEntries);
       }
+      pendingNotifications.push(notifyBot(guildId, "ignore"));
+    }
+
+    if (pendingNotifications.length > 0) {
+      await Promise.allSettled(pendingNotifications);
     }
 
     return NextResponse.json({

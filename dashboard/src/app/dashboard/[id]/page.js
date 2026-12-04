@@ -238,9 +238,10 @@ export default function ServerPlayerPage() {
     refreshPlayerStateRef.current = loadPlayerState;
 
     async function init() {
+      let socketConnected = false;
       try {
         if (!isMounted) return;
-        await Promise.all([
+        const [, , configData] = await Promise.all([
           loadPlayerState(),
           fetch("/api/user/liked", { cache: "no-store", signal: controller.signal })
             .then((response) => response.json().catch(() => ({})))
@@ -257,16 +258,15 @@ export default function ServerPlayerPage() {
                 setLikedUris(new Set());
               }
             }),
+          fetch("/api/config", {
+            cache: "no-store",
+            signal: controller.signal,
+          })
+            .then((response) => response.json().catch(() => ({})))
+            .catch(() => ({})),
         ]);
         if (!isMounted) return;
-
-        const configRes = await fetch("/api/config", {
-          cache: "no-store",
-          signal: controller.signal,
-        });
-        const configData = await configRes.json();
-        if (!isMounted) return;
-        const botApi = configData.botApiUrl || "http://localhost:2000";
+        const botApi = configData?.botApiUrl || "http://localhost:2000";
         const pageProtocol = typeof window !== "undefined" ? window.location.protocol : "http:";
         const botProtocol = botApi.startsWith("https://") ? "https:" : botApi.startsWith("http://") ? "http:" : pageProtocol;
         const canUseDirectSocket = !(pageProtocol === "https:" && botProtocol === "http:");
@@ -281,7 +281,11 @@ export default function ServerPlayerPage() {
               } catch { callback({ token: "" }); }
             },
           });
+          newSocket.on("connect", () => {
+            socketConnected = true;
+          });
           newSocket.on("disconnect", (reason) => {
+            socketConnected = false;
             if (isMounted && reason === "io server disconnect") newSocket.connect();
           });
 
@@ -383,7 +387,11 @@ export default function ServerPlayerPage() {
         document.addEventListener("visibilitychange", refreshOnFocus);
         window.addEventListener("focus", refreshOnFocus);
 
+        let pollTick = 0;
         const refreshInterval = setInterval(() => {
+          if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+          pollTick += 1;
+          if (socketConnected && pollTick % 2 !== 0) return;
           loadPlayerState().catch((error) => {
             if (isMounted) {
               console.error("Failed to poll player state", error);
@@ -749,7 +757,7 @@ export default function ServerPlayerPage() {
       <section className="studio-player" data-playing={Boolean(playerState.playing && !playerState.paused)}>
         <div ref={stageRef} className="player-stage" data-visible={stageVisible}>
           <div aria-hidden="true" className="player-stage-halo" />
-          <div className="studio-record"><img src={playerState.current.thumbnail || "/branding/kreo-girl-v2.webp"} alt={playerState.current.title || "Track cover"} /></div>
+          <div className="studio-record"><img src={playerState.current.thumbnail || "/branding/kreo-avatar-v3.webp"} alt={playerState.current.title || "Track cover"} /></div>
           <div aria-hidden="true" className="player-stage-floor" />
         </div>
         <div className="studio-player-details min-w-0 py-2">
@@ -796,7 +804,7 @@ export default function ServerPlayerPage() {
       <div className="studio-bottom-grid">
         <section className="studio-queue-section min-w-0" data-empty={queue.length === 0}>
           <div className="studio-queue-heading mb-5 flex items-center justify-between"><div><p className="studio-eyebrow studio-player-microheading">Keep it going</p><h3 className="mt-2 text-xl font-semibold tracking-tight">Up next <span className="ml-2 text-xs font-normal text-[#81728f]">{queue.length} tracks</span></h3></div><Link href={"/dashboard/"+guildId+"/queue"} className="text-xs text-primary hover:text-white">View queue</Link></div>
-          {queue.length ? <ol>{queue.slice(0,5).map((track,index)=><li key={(track.uri||track.title)+"-"+index} className="flex items-center gap-3 border-b border-white/5 py-3"><span className="w-4 shrink-0 text-[11px] tabular-nums text-[#6d617b]">{index+1}</span><img src={track.thumbnail||"/branding/kreo-girl-v2.webp"} alt="" className="h-11 w-11 shrink-0 rounded-md object-cover" loading="lazy" /><div className="min-w-0 flex-1"><h4 className="truncate text-sm font-medium">{track.title}</h4><p className="mt-1 truncate text-xs text-[#91819f]">{track.author}</p></div><span className="text-[11px] tabular-nums text-[#81728f]">{formatTime(track.length)}</span></li>)}</ol>:<div className="studio-empty-queue py-8 text-sm text-[#91819f]"><p>Your queue is clear.</p><Link href={"/dashboard/"+guildId+"/search"} className="mt-3 inline-flex min-h-11 items-center text-primary">Find a song</Link></div>}
+          {queue.length ? <ol>{queue.slice(0,5).map((track,index)=><li key={(track.uri||track.title)+"-"+index} className="flex items-center gap-3 border-b border-white/5 py-3"><span className="w-4 shrink-0 text-[11px] tabular-nums text-[#6d617b]">{index+1}</span><img src={track.thumbnail||"/branding/kreo-avatar-v3.webp"} alt="" className="h-11 w-11 shrink-0 rounded-md object-cover" loading="lazy" /><div className="min-w-0 flex-1"><h4 className="truncate text-sm font-medium">{track.title}</h4><p className="mt-1 truncate text-xs text-[#91819f]">{track.author}</p></div><span className="text-[11px] tabular-nums text-[#81728f]">{formatTime(track.length)}</span></li>)}</ol>:<div className="studio-empty-queue py-8 text-sm text-[#91819f]"><p>Your queue is clear.</p><Link href={"/dashboard/"+guildId+"/search"} className="mt-3 inline-flex min-h-11 items-center text-primary">Find a song</Link></div>}
         </section>
         <section className="studio-lyrics-section min-w-0" data-empty={!lyricsState.loading && (!lyricsState.available || lyricsLines.length === 0)}>
           <div className="mb-5 flex items-end justify-between"><div><p className="studio-eyebrow studio-player-microheading">Know every word</p><h3 className="mt-2 flex items-center gap-2 text-xl font-semibold tracking-tight"><Captions size={19} className="text-primary" />Lyrics</h3></div>{lyricsState.source&&<span className="text-[10px] text-[#766685]">{lyricsState.source}</span>}</div>

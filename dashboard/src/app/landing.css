@@ -73,7 +73,7 @@
     position: absolute;
     inset: 0;
     z-index: -1;
-    background-image: linear-gradient(90deg, #140c21 0%, #140c21f5 42%, #140c2166 75%), url("/branding/kreo-banner-v2.webp");
+    background-image: linear-gradient(90deg, #140c21 0%, #140c21f5 44%, #140c2199 72%, #140c2155 100%), url("/branding/kreo-banner-v3.png");
     background-size: cover;
     background-position: center right;
   }
